@@ -1,4 +1,4 @@
-import { CURRENCIES, parse, minor, number, money, signed, editable, empty, history, balance, total, rateOf, matches, validate, typed, navasanRate, farApart } from './logic.js';
+import { CURRENCIES, parse, minor, number, money, signed, editable, empty, history, balance, total, rateOf, matches, validate, typed } from './logic.js';
 
 const KEY = 'exchange.data', BACKUP_KEY = 'exchange.lastBackup';
 const $view = document.getElementById('view'), $tabs = document.getElementById('tabs'), $dialog = document.getElementById('dialog');
@@ -30,44 +30,6 @@ function store(next) {
   data = next;
   damaged = false;
   return true;
-}
-
-/* ---------- rate: typed by hand, or from Navasan ---------- */
-
-// Kept apart from the money data, so the key is never in a backup file.
-const NAVASAN_KEY = 'exchange.navasan', AUTO_UPDATE = 12 * 3600 * 1000; // the free plan allows 120 updates a month
-let nav = { source: 'mine', key: '', rate: null, time: null, checked: 0 };
-try { nav = { ...nav, ...JSON.parse(localStorage.getItem(NAVASAN_KEY)) }; } catch { /* start fresh */ }
-let navMessage = '', navBusy = false, onNavasan = null;
-
-function setNav(next) {
-  nav = { ...nav, ...next };
-  try { localStorage.setItem(NAVASAN_KEY, JSON.stringify(nav)); } catch { notice('Not saved', 'The phone did not let the app save this change.'); }
-}
-const currentRate = () => nav.source === 'navasan' ? nav.rate : rateOf(data);
-const rateText = () => nav.source === 'navasan' ? `Navasan rate${nav.time ? ' from ' + when(nav.time) : ''}` : 'your rate';
-
-async function updateNavasan() {
-  if (!nav.key || navBusy) return;
-  const key = nav.key;
-  navBusy = true; navMessage = 'Updating…'; onNavasan?.();
-  try {
-    const r = await fetch(`https://api.navasan.tech/latest/?item=sek&api_key=${encodeURIComponent(key)}`,
-      { cache: 'no-store', credentials: 'omit', signal: AbortSignal.timeout(20000) });
-    if (r.status === 401 || r.status === 403) navMessage = 'Navasan did not accept the key. Check it, or get a new one if it has expired.';
-    else if (r.status === 429) navMessage = 'The free updates for now are used up. The last rate is kept.';
-    else if (!r.ok) navMessage = 'Navasan has a problem right now. The last rate is kept.';
-    else {
-      const found = navasanRate(await r.json());
-      if (!found) navMessage = 'Navasan sent no krona price. The last rate is kept.';
-      else if (key === nav.key) { setNav(found); navMessage = ''; }
-    }
-  } catch { navMessage = 'Could not reach Navasan. The last rate is kept.'; }
-  setNav({ checked: Date.now() });
-  navBusy = false; onNavasan?.();
-}
-function autoUpdate() {
-  if (nav.source === 'navasan' && navigator.onLine && Date.now() - nav.checked > AUTO_UPDATE) updateNavasan();
 }
 
 /* ---------- small helpers ---------- */
@@ -143,7 +105,6 @@ function show(next, card = null) {
 }
 
 function render() {
-  onNavasan = null;
   const card = data.cards.find(c => c.id === openCard);
   const screen = card ? cardScreen(card) : { cards: cardsScreen, calculator: calculatorScreen, total: totalScreen, transactions: transactionsScreen }[tab]();
   $view.replaceChildren(...[damaged && h('p', { className: 'banner' }, 'The saved data could not be read. Restore a backup in the Total tab.'), ...screen].filter(Boolean));
@@ -278,59 +239,25 @@ function calculatorScreen() {
   const input = amount.querySelector('input');
   const hint = h('p', { className: 'hint' }), result = h('span', { className: 'big num ' + to, ariaLive: 'polite' }), rial = h('span', { className: 'muted num' });
   const update = () => {
-    const rate = currentRate(), mine = rateOf(data), live = nav.source === 'navasan', a = parse(input.value);
-    sources.forEach(s => s.setAttribute('aria-pressed', String(s.value === nav.source)));
-    mineRow.hidden = live; liveRows.hidden = !live;
-    liveRate.textContent = nav.rate ? `${number(nav.rate)} Toman` : '—';
-    refresh.hidden = !nav.key; refresh.disabled = navBusy;
-    keyButton.textContent = nav.key ? 'Change Navasan key' : 'Add Navasan key';
-    hint.textContent = live
-      ? navMessage || (nav.rate ? `Navasan price from ${nav.time ? when(nav.time) : 'an unknown time'}.` : nav.key ? 'Tap Update now.' : 'Navasan needs a free key. Get it from @navasan_contact_bot in Telegram.')
-      : rate ? `1 kr = ${number(rate)} Toman. Saved until you change it.` : data.rate ? 'Enter a number above zero.' : 'Type how many Toman one krona is worth.';
-    warning.textContent = live && nav.rate && mine && farApart(nav.rate, mine)
-      ? `Check before you use it: this is very different from your own rate, ${number(mine)} Toman.` : '';
+    const rate = rateOf(data), a = parse(input.value);
+    hint.textContent = rate ? `1 kr = ${number(rate)} Toman. Saved until you change it.` : data.rate ? 'Enter a number above zero.' : 'Type how many Toman one krona is worth.';
     const r = rate && a !== null ? (fromSEK ? a * rate : a / rate) : null;
     result.textContent = r === null ? '—' : `${number(r)} ${CURRENCIES[to].unit}`;
     rial.textContent = r !== null && to === 'toman' ? `${number(r * 10)} Rial` : '';
   };
-  const mineRow = h('div', { className: 'row' }, h('span', {}, '1 kr ='), rateInput, h('span', { className: 'muted' }, 'Toman'));
-  const liveRate = h('strong', { className: 'amount num' }), warning = h('p', { className: 'hint minus' });
-  const refresh = h('button', { className: 'row accent', onclick: updateNavasan }, 'Update now');
-  const keyButton = h('button', { className: 'row accent', onclick: keyForm });
-  const liveRows = h('div', { className: 'rows' }, h('div', { className: 'row' }, h('span', { className: 'grow' }, '1 kr ='), liveRate), refresh, keyButton);
-  const sources = Object.entries({ mine: 'My rate', navasan: 'Navasan' }).map(([id, name]) =>
-    h('button', { value: id, onclick: () => { setNav({ source: id }); update(); autoUpdate(); } }, name));
-  onNavasan = () => update();
   rateInput.addEventListener('input', () => { if (!change(d => { d.rate = rateInput.value.trim(); })) rateInput.value = data.rate; update(); });
   input.addEventListener('input', () => { calcAmount = input.value; update(); });
   update();
   return [
     h('h1', {}, 'Calculator'),
-    section('Rate', h('div', { className: 'segments two' }, sources), mineRow, liveRows), hint, warning,
+    section('Your rate', h('div', { className: 'row' }, h('span', {}, '1 kr ='), rateInput, h('span', { className: 'muted' }, 'Toman'))), hint,
     section('Amount', amount, h('button', { className: 'row accent', onclick: () => { fromSEK = !fromSEK; render(); } }, `⇅  Change to ${CURRENCIES[to].unit} → ${CURRENCIES[from].unit}`)),
     section('Result', h('div', { className: 'stack' }, result, rial)),
   ];
 }
 
-function keyForm() {
-  const input = h('input', { type: 'text', autocomplete: 'off', autocapitalize: 'off', spellcheck: false, maxLength: 200, value: nav.key, ariaLabel: 'Navasan key' });
-  openDialog(h('form', {
-    onsubmit: e => {
-      e.preventDefault();
-      const key = input.value.trim();
-      closeDialog();
-      if (key !== nav.key) { navMessage = ''; setNav({ key }); }
-      onNavasan?.();
-      updateNavasan();
-    },
-  }, h('h3', {}, 'Navasan key'), h('p', {}, 'Get a free key in Telegram from @navasan_contact_bot and paste it here. It is saved only on this phone and is not in your backup.'),
-    h('label', {}, 'Key'), h('div', { className: 'row boxed' }, input),
-    h('div', { className: 'actions' }, h('button', { className: 'soft', type: 'button', onclick: closeDialog }, 'Cancel'), h('button', { className: 'solid', type: 'submit' }, 'Save'))));
-}
-
 function totalScreen() {
-  const toman = total(data, 'toman'), sek = total(data, 'sek'), rate = currentRate();
-  onNavasan = () => { if (!navBusy) render(); };
+  const toman = total(data, 'toman'), sek = total(data, 'sek'), rate = rateOf(data);
   const all = rate && toman / 100 + sek / 100 * rate;
   const last = Number(localStorage.getItem(BACKUP_KEY));
   const picker = h('input', { type: 'file', accept: '.json,application/json', hidden: true, onchange: () => { if (picker.files[0]) restore(picker.files[0]); picker.value = ''; } });
@@ -345,7 +272,7 @@ function totalScreen() {
       h('div', { className: 'row' }, h('span', { className: 'grow' }, 'In Toman'), h('span', { className: 'num' }, `${number(all)} Toman`)),
       h('div', { className: 'row' }, h('span', { className: 'grow' }, 'In krona'), h('span', { className: 'num' }, `${number(all / rate)} kr`)),
     ] : [h('p', { className: 'row muted' }, 'Set your rate in the Calculator tab to see both currencies as one amount.')])),
-    rate && h('p', { className: 'hint' }, `Using ${rateText()}: 1 kr = ${number(rate)} Toman`),
+    rate && h('p', { className: 'hint' }, `Using your rate: 1 kr = ${number(rate)} Toman`),
     section('Backup', h('button', { className: 'row accent', disabled: damaged, onclick: backup }, 'Save a backup'),
       h('button', { className: 'row accent', onclick: () => picker.click() }, 'Restore a backup'), picker),
     h('p', { className: 'hint' }, (last ? `Last backup: ${when(last)}. ` : 'No backup yet. ') + 'Your data is only on this phone, and deleting the app can erase it. The backup file shows your amounts, so keep it private.'),
@@ -405,10 +332,9 @@ function transactionsScreen() {
 
 /* ---------- start ---------- */
 
+localStorage.removeItem('exchange.navasan'); // left over from an earlier version
 load();
 render();
-autoUpdate();
-document.addEventListener('visibilitychange', () => { if (!document.hidden) autoUpdate(); });
 // Another open copy of the app changed the data.
 window.addEventListener('storage', e => { if (e.key === KEY || e.key === null) { load(); render(); } });
 navigator.storage?.persist?.();
