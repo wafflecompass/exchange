@@ -139,3 +139,15 @@ export function validate(x) {
   transactions.sort((a, b) => b.date - a.date);
   return { app: 'exchange', version: 1, cards, transactions, rate: x.rate };
 }
+
+/** Reads Navasan's answer for the krona. Its prices are in Toman. Returns null if there is no usable price. */
+export function navasanRate(json) {
+  const item = json?.sek;
+  const rate = Number(String(item?.value ?? '').replace(/,/g, ''));
+  if (!(rate > 0 && rate <= LIMIT)) return null;
+  const time = Number(item.timestamp) * 1000;
+  return { rate, time: time > 0 ? time : null };
+}
+
+/** True when two rates are more than 20% apart. */
+export const farApart = (a, b) => Math.max(a, b) / Math.min(a, b) > 1.2;
